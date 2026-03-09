@@ -94,8 +94,8 @@ llama_default_args = {
 }
 
 -- full path to llama binaries, download from https://github.com/ggml-org/llama.cpp/releases
-llama_bin = [[D:\llama-b8069-cuda-13.1-x64\llama-server.exe]]
-llama_tokenize_bin = [[D:\llama-b8069-cuda-13.1-x64\llama-tokenize.exe]]
+llama_bin = [[D:\llama-b8248-cuda-13.1-x64\llama-server.exe]]
+llama_tokenize_bin = [[D:\llama-b8248-cuda-13.1-x64\llama-tokenize.exe]]
 
 -- helper function to construct default params for llama-server,
 -- trying to best fit models into VRAM and maximize performance, effective for MoE models
@@ -143,15 +143,11 @@ end
 -- https://huggingface.co/unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF/tree/main
 -- https://huggingface.co/unsloth/Qwen3-30B-A3B-Thinking-2507-GGUF/tree/main
 -- https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF/tree/main
--- https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF/tree/main
--- https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Thinking-GGUF/tree/main
 -- https://huggingface.co/unsloth/Qwen3-Coder-Next-GGUF/tree/main
 qwen3_30b_instruct_gguf = [[C:\Qwen\Qwen3-30B-A3B-Instruct-2507-UD-Q3_K_XL.gguf]]
 qwen3_30b_thinking_gguf = [[C:\Qwen\Qwen3-30B-A3B-Thinking-2507-UD-Q3_K_XL.gguf]]
 qwen3_30b_coder_gguf = [[C:\Qwen\Qwen3-Coder-30B-A3B-Instruct-UD-Q5_K_XL.gguf]]
-qwen3_next_80b_instruct_gguf = [[C:\Qwen\Qwen3-Next-80B-A3B-Instruct-UD-IQ2_XXS.gguf]]
-qwen3_next_80b_thinking_gguf = [[C:\Qwen\Qwen3-Next-80B-A3B-Thinking-UD-IQ2_XXS.gguf]]
-qwen3_next_coder_gguf = [[C:\Qwen\Qwen3-Coder-Next-UD-IQ2_XXS.gguf]]
+qwen3_next_coder_gguf = [[C:\Qwen\Qwen3-Coder-Next-UD-Q2_K_XL.gguf]]
 
 function get_qwen3moe_instr_args(gguf, ctx_sz, ub, b, ctk, ctv)
 	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
@@ -170,23 +166,6 @@ qwen3_30b_instruct_model = {
 		{ binary = llama_bin, args = get_qwen3moe_instr_args(qwen3_30b_instruct_gguf,61440,2048,2048,"q8_0","q8_0"), context = 61440 },
 		{ binary = llama_bin, args = get_qwen3moe_instr_args(qwen3_30b_instruct_gguf,81920,1024,2048,"q8_0","q8_0"), context = 81920 },
 		{ binary = llama_bin, args = get_qwen3moe_instr_args(qwen3_30b_instruct_gguf,102400,512,2048,"q8_0","q8_0"), context = 102400 },
-	},
-}
-
-function get_qwen3moe_next_instr_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	return concat_arrays(args, {"--swa-checkpoints", "0", "--jinja", "--temp", "0.7", "--min-p", "0.00", "--top-p", "0.80", "--top-k", "20", "--presence-penalty", "0.1", "--repeat-penalty", "1.05"})
-end
-
-qwen3_next_80b_instruct_model = {
-	engine = presets.engines.llamacpp,
-	name = "qwen3-next-80b-instruct",
-	connect = llama_url,
-	tokenization = { binary = llama_tokenize_bin, extra_args = { "-m", qwen3_next_80b_instruct_gguf }, extra_tokens_per_message = 8, extra_tokens = 0 },
-	variants = {
-		{ binary = llama_bin, args = get_qwen3moe_next_instr_args(qwen3_next_80b_instruct_gguf,40960,1024,2048), context = 40960 },
-		{ binary = llama_bin, args = get_qwen3moe_next_instr_args(qwen3_next_80b_instruct_gguf,81920,1024,2048), context = 81920 },
-		{ binary = llama_bin, args = get_qwen3moe_next_instr_args(qwen3_next_80b_instruct_gguf,122880,1024,2048), context = 122880 },
 	},
 }
 
@@ -226,23 +205,6 @@ qwen3_30b_thinking_model = {
 	},
 }
 
-function get_qwen3moe_next_think_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	return concat_arrays(args, {"--swa-checkpoints", "0", "--jinja", "--temp", "0.6", "--min-p", "0.00", "--top-p", "0.95", "--top-k", "20", "--presence-penalty", "0.1", "--repeat-penalty", "1.05"})
-end
-
-qwen3_next_80b_thinking_model = {
-	engine = presets.engines.llamacpp,
-	name = "qwen3-next-80b-thinking",
-	connect = llama_url,
-	tokenization = { binary = llama_tokenize_bin, extra_args = { "-m", qwen3_next_80b_thinking_gguf }, extra_tokens_per_message = 8, extra_tokens = 0 },
-	variants = {
-		{ binary = llama_bin, args = get_qwen3moe_next_think_args(qwen3_next_80b_thinking_gguf,40960,1024,2048), context = 40960 },
-		{ binary = llama_bin, args = get_qwen3moe_next_think_args(qwen3_next_80b_thinking_gguf,81920,1024,2048), context = 81920 },
-		{ binary = llama_bin, args = get_qwen3moe_next_think_args(qwen3_next_80b_thinking_gguf,122880,1024,2048), context = 122880 },
-	},
-}
-
 function get_qwen3moe_coder_args(gguf, ctx_sz, ub, b, ctk, ctv)
 	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
 	return concat_arrays(args, {"--jinja", "--temp", "0.7", "--min-p", "0.0", "--top-p", "0.80", "--top-k", "20", "--repeat-penalty", "1.05"})
@@ -261,6 +223,26 @@ qwen3_30b_coder_model = {
 		{ binary = llama_bin, args = get_qwen3moe_coder_args(qwen3_30b_coder_gguf,102400,512,2048,"q8_0","q8_0"), context = 102400 },
 	},
 }
+
+qwen35_35b_gguf = [[C:\Qwen\Qwen3.5-35B-A3B-UD-Q4_K_XL.gguf]]
+
+function get_qwen35_35b_args(gguf, ctx_sz, ub, b, ctk, ctv)
+	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
+	return concat_arrays(args, {"--fit-target", "0", "--temp", "0.6", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.00"})
+end
+
+qwen35_35b_model = {
+	engine = presets.engines.llamacpp,
+	name = "qwen3.5-35b",
+	connect = llama_url,
+	tokenization = { binary = llama_tokenize_bin, extra_args = { "-m", qwen35_35b_gguf }, extra_tokens_per_message = 10, extra_tokens = 0 },
+	variants = {
+		{ binary = llama_bin, args = get_qwen35_35b_args(qwen35_35b_gguf,61440,2048,2048), context = 61440 },
+		{ binary = llama_bin, args = get_qwen35_35b_args(qwen35_35b_gguf,122880,2048,2048), context = 122880 },
+	},
+}
+
+qwen35_35b_instruct_model = clone_with_extra_args(qwen35_35b_model, {"--temp", "0.7", "--top-p", "0.8", "--chat-template-kwargs", [[{"enable_thinking":false}]]}, "qwen3.5-35b-instruct")
 
 -- https://huggingface.co/unsloth/GLM-4.7-Flash-GGUF
 glm_47_flash_gguf = [[C:\GLM\GLM-4.7-Flash-UD-Q5_K_XL.gguf]]
@@ -395,9 +377,9 @@ models = {
 	qwen3_30b_instruct_model,
 	qwen3_30b_thinking_model,
 	qwen3_30b_coder_model,
-	qwen3_next_80b_instruct_model,
-	qwen3_next_80b_thinking_model,
 	qwen3_next_coder_model,
+	qwen35_35b_model,
+	qwen35_35b_instruct_model,
 	glm_47_flash_model,
 	glm_47_flash_instruct_model,
 	gpt_oss_20_high_model,
