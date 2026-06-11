@@ -203,11 +203,6 @@ qwen3_30b_thinking_model = {
 	},
 }
 
-function get_qwen3moe_coder_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	return concat_arrays(args, {"--jinja", "--temp", "0.7", "--min-p", "0.0", "--top-p", "0.80", "--top-k", "20", "--repeat-penalty", "1.05"})
-end
-
 -- https://huggingface.co/mudler/Qwen3.6-35B-A3B-APEX-MTP-GGUF
 -- https://huggingface.co/mudler/Qwen3.6-35B-A3B-APEX-GGUF
 qwen36_35b_quality_gguf = [[C:\Qwen\Qwen3.6-35B-A3B-APEX-MTP-I-Quality.gguf]] -- works on 32G RAM + 8G VRAM
