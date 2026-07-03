@@ -1,0 +1,11 @@
+#!/bin/bash
+set -e
+
+script_dir="$( cd "$( dirname "$0" )" && pwd )"
+venv_dir="$script_dir/venv"
+
+if [[ ! -d "$venv_dir" ]]; then
+  echo "virtual env missing, run init.sh first!"
+else
+  . "$venv_dir/bin/activate"
+fi
