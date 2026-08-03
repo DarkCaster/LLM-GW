@@ -51,6 +51,10 @@ class GatewayServer:
             "/v1/models",
             self.request_handler.handle_models_list,
         )
+        self.app.router.add_get(
+            "/models",
+            self.request_handler.handle_models_list,
+        )
         self.app.router.add_post(
             "/v1/chat/completions",
             self.request_handler.handle_request,
