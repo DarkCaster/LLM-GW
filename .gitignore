@@ -25,8 +25,8 @@ py_dist/
 # Perpetual
 /.perpetual/*
 !/.perpetual/description.md
-/task.md
-/task.*.md
-/question.md
-/answer.md
-/answer.*.md
+
+# Internal tasks for my AI agent
+/task*.md
+/question*.md
+/answer*.md
