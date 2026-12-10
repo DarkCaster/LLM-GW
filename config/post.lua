@@ -28,6 +28,13 @@ local function assert_positive_number(value, path)
 	end
 end
 
+-- Helper function to check if a value is a positive finite integer
+local function assert_positive_integer(value, path)
+	if type(value) ~= "number" or value <= 0 or value >= math.huge or value ~= math.floor(value) then
+		error(string.format("Configuration error at '%s': must be a positive finite integer, got %s", path, tostring(value)))
+	end
+end
+
 -- Check llama.cpp engine variant
 local function check_llamacpp_variant(variant, model_name, variant_index, model)
 	local base_path = string.format("models.%s.variants[%d]", model_name, variant_index)
@@ -44,6 +51,11 @@ local function check_llamacpp_variant(variant, model_name, variant_index, model)
 	-- Check context (mandatory)
 	assert_exists(variant.context, base_path .. ".context")
 	assert_type(variant.context, "number", base_path .. ".context")
+	-- Inherit the response-limit fallback from the model unless overridden
+	if variant.fallback_max_tokens == nil then
+		variant.fallback_max_tokens = model.fallback_max_tokens
+	end
+	assert_positive_integer(variant.fallback_max_tokens, base_path .. ".fallback_max_tokens")
 	-- Set defaults for optional timeout parameters
 	variant.health_check_timeout = variant.health_check_timeout or model.health_check_timeout
 	variant.engine_startup_timeout = variant.engine_startup_timeout or model.engine_startup_timeout
@@ -84,6 +96,11 @@ local function check_model(model, model_name)
 	-- Check engine field (mandatory)
 	assert_exists(model.engine, base_path .. ".engine")
 	assert_type(model.engine, "string", base_path .. ".engine")
+	-- Inherit the response-limit fallback from the server unless overridden
+	if model.fallback_max_tokens == nil then
+		model.fallback_max_tokens = server.fallback_max_tokens
+	end
+	assert_positive_integer(model.fallback_max_tokens, base_path .. ".fallback_max_tokens")
 	-- Set defaults for optional timeout parameters
 	model.health_check_timeout = model.health_check_timeout or server.health_check_timeout
 	model.engine_startup_timeout = model.engine_startup_timeout or server.engine_startup_timeout
@@ -147,6 +164,12 @@ assert_positive_number(server.engine_startup_timeout, "server.engine_startup_tim
 
 -- Check engine_idle_timeout (mandatory)
 assert_positive_number(server.engine_idle_timeout, "server.engine_idle_timeout")
+
+-- Check fallback_max_tokens (optional, defaults to 4096)
+if server.fallback_max_tokens == nil then
+	server.fallback_max_tokens = 4096
+end
+assert_positive_integer(server.fallback_max_tokens, "server.fallback_max_tokens")
 
 -- Check dumps_dir (optional)
 if server.dumps_dir ~= nil then

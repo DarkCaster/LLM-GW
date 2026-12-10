@@ -1,24 +1,26 @@
 import logger
 
 
-def parse_openai_request_content(request_data: dict) -> tuple[str, str, int, int]:
+def parse_openai_request_content(
+    request_data: dict, fallback_max_tokens: int
+) -> tuple[str, str, int, int]:
     log = logger.get_logger("Utils")
-    # for now we can only get content from `input` or `messages` arrays, depending on operation
-    input = request_data.get("input")
+    # For now, supported content comes from input or messages.
+    input_data = request_data.get("input")
     messages = request_data.get("messages")
-    # other return values
+
     content_type = ""
     prompt = ""
     max_tokens = 1
     message_count = 0
-    # Try parsing text from `input` field
-    if isinstance(input, str):
-        prompt = input
+
+    if isinstance(input_data, str):
+        prompt = input_data
         content_type = "input_str"
         message_count = 1
-    elif isinstance(input, list):
+    elif isinstance(input_data, list):
         content_type = "input_list"
-        for item in input:
+        for item in input_data:
             if isinstance(item, str):
                 prompt += item
                 message_count += 1
@@ -30,21 +32,27 @@ def parse_openai_request_content(request_data: dict) -> tuple[str, str, int, int
                 prompt += content
                 message_count += 1
             elif isinstance(content, list):
-                # Handle multi-modal content arrays
+                # Handle multi-modal content arrays.
                 for item in content:
                     if isinstance(item, dict) and item.get("type") == "text":
                         prompt += item.get("text", "")
                         message_count += 1
-        # Get max_tokens field from request_data
+
+        # Explicit response limits take priority over the configured fallback.
+        # Check for None so that an explicit zero is preserved.
         max_tokens = request_data.get("max_tokens")
         if max_tokens is None:
             max_tokens = request_data.get("max_completion_tokens")
         if max_tokens is None:
-            max_tokens = 4096
+            max_tokens = fallback_max_tokens
             log.warning(
-                f"No max_tokens or max_completion_tokens in request, defaulting to {max_tokens}"
+                "No max_tokens or max_completion_tokens in request "
+                "(both absent or null); using fallback_max_tokens=%s "
+                "for context-size estimation",
+                max_tokens,
             )
     else:
         message_count = 1
         log.error("No supported data for tokenization found in request")
+
     return content_type, prompt, max_tokens, message_count

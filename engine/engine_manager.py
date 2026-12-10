@@ -172,6 +172,9 @@ class EngineManager:
                 self._cfg.get_int(f"models.{model_index}.tokenization.extra_tokens"),
                 self._cfg.get(f"models.{model_index}.tokenization.binary"),
                 self._cfg.get_list(f"models.{model_index}.tokenization.final_args"),
+                fallback_max_tokens=self._cfg.get_int(
+                    f"models.{model_index}.fallback_max_tokens"
+                ),
             )
         else:
             raise ValueError(f"Engine type '{cfg_engine_type}' not supported.")
@@ -321,7 +324,12 @@ class EngineManager:
             )
             # Create and start EngineProcess
             engine_client = LlamaCppEngineClient(
-                self._session, connect_url, health_check_timeout
+                self._session,
+                connect_url,
+                health_check_timeout,
+                fallback_max_tokens=self._cfg.get_int(
+                    f"{variant_key}.fallback_max_tokens"
+                ),
             )
             workdir = os.path.dirname(os.path.abspath(binary))
             engine_process = EngineProcess(binary, args, workdir)

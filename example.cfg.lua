@@ -23,6 +23,13 @@ server = {
 	engine_startup_timeout = 60.0, -- required param, must be > 0
 	engine_idle_timeout = 120.0, -- required param, must be > 0
 
+	-- Response token allowance used only for context-size estimation when both
+	-- max_tokens and max_completion_tokens are absent or null in the request.
+	-- Explicit request limits take priority; using this fallback logs a warning.
+	-- Optional, defaults to 4096; must be a positive finite integer.
+	-- Inheritance: server -> model -> model variant; each level can override it.
+	fallback_max_tokens = 4096,
+
 	-- Debug, optional, uncomment to enable
 	-- dumps_dir = "dumps" -- dump incoming requests and answers and place it to logfiles inside this directory
 	-- clear_dumps_on_start = false -- on startup, remove old dump-files from dumps_dir
@@ -37,6 +44,9 @@ example_model = {
 	engine = presets.engines.llamacpp,
 	name = "example-model",
 	connect = "http://127.0.0.1:8080", -- base url to forward queries incoming to server when using this model
+	-- fallback_max_tokens = 8192, -- optional; inherits server.fallback_max_tokens; must be a positive finite integer
+	-- Standalone tokenization uses this model-level value before a variant is selected.
+	-- Engine-based tokenization uses the running variant's effective value.
 	-- health_check_timeout = 5.00, -- optional param, if missing, it will use server.health_check_timeout, must be > 0
 	-- engine_startup_timeout = 60.0, -- optional param, if missing, it will use server.engine_startup_timeout, must be > 0
 	-- engine_idle_timeout = 120.0, -- optional param, if missing, it will use server.engine_startup_timeout, must be > 0
@@ -55,6 +65,7 @@ example_model = {
 			-- connect = "http://127.0.0.1:8080", -- optional, if missing will use value from <this model>
 			args = {"-np","1","-ngl","999","-cmoe","-c","32000","-ctk","q8_0","-ctv","q8_0","-ub","4096","-b","4096","--mmap","-m", "/path/to/model.gguf/file"},
 			context = 32000, -- context size provided by this variant, used to choose what variant to load to process incoming query
+			-- fallback_max_tokens = 2048, -- optional; inherits this model's fallback_max_tokens; must be a positive finite integer
 			-- engine_startup_timeout = 60.0, -- optional param, if missing, it will use <this model>.engine_startup_timeout
 			-- health_check_timeout = 5.00, -- optional param, if missing, it will use <this model>.health_check_timeout, must be > 0
 			-- engine_idle_timeout = 120.0, -- optional param, if missing, it will use <this model>.engine_startup_timeout, must be > 0
@@ -64,6 +75,7 @@ example_model = {
 			connect = "http://127.0.0.1:8080", -- base url to route incoming query from listen_v4/v6
 			args = {"-np","1","-ngl","999","-cmoe","-c","64000","-ctk","q8_0","-ctv","q8_0","-ub","2048","-b","4096","--mmap","-m", "/path/to/model.gguf/file"},
 			context = 64000, -- context size provided by this variant, used to choose what variant to load to process incoming query
+			-- fallback_max_tokens = 8192, -- optional; inherits this model's fallback_max_tokens; must be a positive finite integer
 		},
 	},
 }

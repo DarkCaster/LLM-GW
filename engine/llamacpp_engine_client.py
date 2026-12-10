@@ -1,4 +1,4 @@
-# engine/llamacpp_engine.py
+# engine/llamacpp_engine_client.py
 
 import sys
 import aiohttp
@@ -13,16 +13,25 @@ class LlamaCppEngineClient(EngineClient):
     """
 
     def __init__(
-        self, session: aiohttp.ClientSession, base_url: str, health_check_timeout: float
+        self,
+        session: aiohttp.ClientSession,
+        base_url: str,
+        health_check_timeout: float,
+        fallback_max_tokens: int,
     ):
         """
-        Initialize LlamaCppEngine with base URL.
+        Initialize the llama.cpp engine client.
 
         Args:
-            base_url: Base URL for the llama.cpp server (e.g., "http://127.0.0.1:8080")
+            session: Session used for HTTP communication.
+            base_url: Base URL for the llama.cpp server.
+            health_check_timeout: Health check timeout in seconds.
+            fallback_max_tokens: Response token allowance for context-size
+                estimation when both request response limits are absent or null.
         """
         super().__init__()
         self._health_check_timeout = health_check_timeout
+        self._fallback_max_tokens = fallback_max_tokens
         self._session = session
         self._base_url = base_url.rstrip("/")
         self._request_task = None
@@ -30,27 +39,22 @@ class LlamaCppEngineClient(EngineClient):
 
     async def estimate_tokens(self, request_data: dict) -> int:
         """
-        Tokenize chat messages and get token requirements from incoming request (including safe margin)
+        Estimate the required context size, including the response allowance.
 
-        Args:
-            request_data: Dictionary containing the request data
-
-        Returns:
-            Estimated number of context size tokens needed to process request
+        Explicit max_tokens and max_completion_tokens values take priority over
+        the configured fallback. The request itself is not modified.
         """
-        # Parse request
         try:
             content_type, prompt, max_tokens, _ = parse_openai_request_content(
-                request_data
+                request_data,
+                fallback_max_tokens=self._fallback_max_tokens,
             )
         except Exception as e:
             self.logger.error(f"Error parsing request_data: {e}")
             return 1
-        # if our content type is "messages" - we can construct more accurate prompt by wrapping it with chat template
+
         if content_type == "messages":
-            # Get messages from request_data
             messages = request_data.get("messages")
-            # Call /apply-template endpoint
             try:
                 async with self._session.post(
                     f"{self._base_url}/apply-template",
@@ -67,21 +71,19 @@ class LlamaCppEngineClient(EngineClient):
             except Exception as e:
                 self.logger.error(f"Error calling /apply-template: {e}")
                 return max_tokens
-            # Get prompt field from response
+
             prompt = template_result.get("prompt")
             if prompt is None:
                 self.logger.error("No prompt field in /apply-template response")
                 return max_tokens
-        #TODO: here we can add support for more content types for precise estimation it needed
         else:
             self.logger.warning(
                 "Trying to estimate token-count for unsupported request type or content"
             )
-        # Tokenize content
-        tokenize_url = f"{self._base_url}/tokenize"
+
         try:
             async with self._session.post(
-                tokenize_url,
+                f"{self._base_url}/tokenize",
                 json={"content": prompt},
                 headers={"Content-Type": "application/json"},
                 timeout=aiohttp.ClientTimeout(total=60.0),
@@ -93,16 +95,17 @@ class LlamaCppEngineClient(EngineClient):
         except Exception as e:
             self.logger.error(f"Error calling /tokenize: {e}")
             return max_tokens
-        # Get tokens array from response
+
         tokens = tokenize_result.get("tokens")
         if tokens is None or not isinstance(tokens, list):
             self.logger.error("No tokens field (or not a list) in /tokenize response")
             return max_tokens
-        # Calculate total context size needed
+
         token_count = len(tokens)
         total_tokens = token_count + max_tokens
         self.logger.debug(
-            f"Token estimation: prompt={token_count}, max_tokens={max_tokens}, total={total_tokens}"
+            f"Token estimation: prompt={token_count}, max_tokens={max_tokens}, "
+            f"total={total_tokens}"
         )
         return total_tokens
 
@@ -110,19 +113,13 @@ class LlamaCppEngineClient(EngineClient):
         self, path: str, request_data: dict
     ) -> aiohttp.ClientResponse:
         """
-        Forward request to llama.cpp server endpoint. Handles both normal and streaming responses.
-
-        Args:
-            path: URL path/endpoint of the request to forwarding, example: /v1/chat/completions
-            request_data: Dictionary containing the request data
+        Forward a request to the llama.cpp server.
 
         Returns:
-            aiohttp ClientResponse object, do not forget to release it manually after use
+            ClientResponse that the caller must release after use.
         """
-        # Forward the request to llama.cpp server
         full_url = f"{self._base_url}{path}"
         self.logger.debug(f"Forwarding request to {full_url}")
-        # Make the request - let the response stream through
         self._request_task = asyncio.create_task(
             self._session.post(
                 full_url,
@@ -131,23 +128,15 @@ class LlamaCppEngineClient(EngineClient):
                 timeout=aiohttp.ClientTimeout(total=sys.maxsize),
             )
         )
-        response = await self._request_task
-        return response
+        return await self._request_task
 
     def terminate_request(self) -> None:
-        """
-        Terminate currently running request
-        """
+        """Terminate the currently running request."""
         if self._request_task is not None:
             self._request_task.cancel()
 
     async def check_health(self) -> bool:
-        """
-        Check llama.cpp engine health using /health endpoint.
-
-        Returns:
-            True if engine is healthy, False otherwise
-        """
+        """Return True if the llama.cpp /health endpoint reports success."""
         health_url = f"{self._base_url}/health"
         try:
             async with self._session.get(
@@ -157,11 +146,12 @@ class LlamaCppEngineClient(EngineClient):
                 if response.status == 200:
                     self.logger.debug(f"Health check passed for {self._base_url}")
                     return True
-                else:
-                    self.logger.debug(
-                        f"Health check failed with status {response.status} for {self._base_url}"
-                    )
-                    return False
+
+                self.logger.debug(
+                    f"Health check failed with status {response.status} "
+                    f"for {self._base_url}"
+                )
+                return False
         except asyncio.TimeoutError:
             self.logger.warning(f"Health check timeout for {self._base_url}")
             return False

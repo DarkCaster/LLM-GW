@@ -246,5 +246,187 @@ class TestEngineManager(unittest.IsolatedAsyncioTestCase):
         self._assert_context_warning(25000, 16384)
 
 
+class TestEngineManagerFallbackMaxTokens(unittest.IsolatedAsyncioTestCase):
+    MODEL_NAME = "test-model"
+    MODEL_FALLBACK = 8192
+
+    def setUp(self):
+        self.session = MagicMock(spec=aiohttp.ClientSession)
+        self.cfg = MagicMock()
+        # These are effective values after Lua validation and inheritance.
+        self.values = {
+            "server.fallback_max_tokens": 2048,
+            "models.1.name": self.MODEL_NAME,
+            "models.1.engine": "llama.cpp",
+            "models.1.fallback_max_tokens": self.MODEL_FALLBACK,
+            "models.1.tokenization.binary": "/unused/llama-tokenize",
+            "models.1.tokenization.extra_tokens_per_message": 8,
+            "models.1.tokenization.extra_tokens": 16,
+        }
+        self.tokenizer_args = ["--stdin", "--ids", "-m", "/unused/model.gguf"]
+        self.lists = {
+            "models.1.tokenization.final_args": self.tokenizer_args,
+        }
+        for index, context, fallback in (
+            (1, 16384, self.MODEL_FALLBACK),
+            (2, 32768, 1024),
+        ):
+            key = f"models.1.variants.{index}"
+            self.values.update(
+                {
+                    f"{key}.binary": "/unused/llama-server",
+                    f"{key}.connect": "http://127.0.0.1:8080",
+                    f"{key}.context": context,
+                    f"{key}.fallback_max_tokens": fallback,
+                    f"{key}.health_check_timeout": 5.0,
+                    f"{key}.engine_startup_timeout": 60.0,
+                    f"{key}.engine_idle_timeout": 120.0,
+                }
+            )
+            self.lists[f"{key}.args"] = ["-c", str(context)]
+
+        self.cfg.get.side_effect = self._get
+        self.cfg.get_int.side_effect = self._get
+        self.cfg.get_float.side_effect = self._get
+        self.cfg.get_list.side_effect = lambda key: self.lists.get(key, [])
+        self.cfg.get_table_seq.side_effect = lambda key: {
+            "models": [1],
+            "models.1.variants": [1, 2],
+        }.get(key, [])
+        self.cfg.get_type.return_value = "table"
+
+        self.log = MagicMock()
+        logger_patch = patch("logger.get_logger", return_value=self.log)
+        logger_patch.start()
+        self.addCleanup(logger_patch.stop)
+
+        self.manager = EngineManager("fallback", self.session, self.cfg)
+        self.manager._wait_for_engine_ready = AsyncMock()
+
+        process_patch = patch("engine.engine_manager.EngineProcess")
+        self.process_class = process_patch.start()
+        self.addCleanup(process_patch.stop)
+        self.process = self.process_class.return_value
+        self.process.start = AsyncMock()
+        self.process.stop = AsyncMock()
+
+    def _get(self, key, default=None):
+        return self.values.get(key, default)
+
+    async def test_local_tokenizer_receives_model_fallback(self):
+        with patch(
+            "engine.engine_manager.LlamaStandaloneTokenizer"
+        ) as tokenizer_class:
+            tokenizer = await self.manager.ensure_local_tokenizer(self.MODEL_NAME)
+
+        tokenizer_class.assert_called_once_with(
+            8,
+            16,
+            "/unused/llama-tokenize",
+            self.tokenizer_args,
+            fallback_max_tokens=self.MODEL_FALLBACK,
+        )
+        self.assertIs(tokenizer, tokenizer_class.return_value)
+        self.process_class.assert_not_called()
+
+    async def test_local_tokenizer_is_not_created_for_running_model(self):
+        self.manager._current_model_name = self.MODEL_NAME
+
+        with patch(
+            "engine.engine_manager.LlamaStandaloneTokenizer"
+        ) as tokenizer_class:
+            tokenizer = await self.manager.ensure_local_tokenizer(self.MODEL_NAME)
+
+        self.assertIsNone(tokenizer)
+        tokenizer_class.assert_not_called()
+
+    async def test_local_tokenizer_is_not_created_without_configuration(self):
+        self.cfg.get_type.return_value = "none"
+
+        with patch(
+            "engine.engine_manager.LlamaStandaloneTokenizer"
+        ) as tokenizer_class:
+            tokenizer = await self.manager.ensure_local_tokenizer(self.MODEL_NAME)
+
+        self.assertIsNone(tokenizer)
+        tokenizer_class.assert_not_called()
+
+    async def test_engine_client_receives_selected_variant_fallback(self):
+        for required_context, variant_index, expected_fallback in (
+            (10000, 1, self.MODEL_FALLBACK),
+            (20000, 2, 1024),
+        ):
+            with self.subTest(variant_index=variant_index):
+                await self.manager.stop_current_engine()
+                config = {
+                    "operation": "text_query",
+                    "context_size_required": required_context,
+                }
+
+                with patch(
+                    "engine.engine_manager.LlamaCppEngineClient"
+                ) as client_class:
+                    client, timeout = await self.manager.ensure_engine(
+                        self.MODEL_NAME, config
+                    )
+
+                self.assertEqual(config["variant_index"], variant_index)
+                client_class.assert_called_once_with(
+                    self.session,
+                    "http://127.0.0.1:8080",
+                    5.0,
+                    fallback_max_tokens=expected_fallback,
+                )
+                self.assertIs(client, client_class.return_value)
+                self.assertEqual(timeout, 120.0)
+
+    async def test_local_tokenizer_uses_model_fallback_in_estimation(self):
+        tokenizer = await self.manager.ensure_local_tokenizer(self.MODEL_NAME)
+        process = MagicMock()
+        process.communicate = AsyncMock(return_value=(b"[10, 20, 30]", b""))
+
+        with patch(
+            "engine.llamacpp_standalone_tokenizer.asyncio.subprocess."
+            "create_subprocess_exec",
+            new_callable=AsyncMock,
+            return_value=process,
+        ):
+            result = await tokenizer.estimate_tokens(
+                {"messages": [{"role": "user", "content": "Hello"}]}
+            )
+
+        self.assertEqual(result, 3 + self.MODEL_FALLBACK + 8 + 16)
+        self.log.warning.assert_called_once()
+
+    async def test_engine_client_uses_variant_fallback_in_estimation(self):
+        config = {
+            "operation": "text_query",
+            "context_size_required": 20000,
+        }
+        client, _ = await self.manager.ensure_engine(self.MODEL_NAME, config)
+
+        responses = []
+        for payload in (
+            {"prompt": "Templated prompt"},
+            {"tokens": [10, 20, 30]},
+        ):
+            response = MagicMock(spec=aiohttp.ClientResponse)
+            response.status = 200
+            response.json = AsyncMock(return_value=payload)
+            context_manager = MagicMock()
+            context_manager.__aenter__ = AsyncMock(return_value=response)
+            context_manager.__aexit__ = AsyncMock(return_value=False)
+            responses.append(context_manager)
+        self.session.post.side_effect = responses
+
+        result = await client.estimate_tokens(
+            {"messages": [{"role": "user", "content": "Hello"}]}
+        )
+
+        self.assertEqual(config["variant_index"], 2)
+        self.assertEqual(result, 3 + 1024)
+        self.log.warning.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
