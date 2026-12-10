@@ -88,14 +88,12 @@ llama_default_args = {
 	"--no-ui", -- web ui is useless in a case when llama can be started/stopped/restarted any time
 	"--verbosity", "4",
 	"-cram", "0", "-np", "1", -- caching not needed normally, when we only use llama engine for short time
---	"--mmap",
-	"--no-mmap",
---	"--no-direct-io"
+	"--load-mode", "none",
 }
 
 -- full path to llama binaries, download from https://github.com/ggml-org/llama.cpp/releases
-llama_bin = [[C:\llama.cpp\llama-b9592-cuda-13.3-x64\llama-server.exe]]
-llama_tokenize_bin = [[C:\llama.cpp\llama-b9592-cuda-13.3-x64\llama-tokenize.exe]]
+llama_bin = [[C:\llama.cpp\llama-b12849-cuda-13.5-x64\llama-server.exe]]
+llama_tokenize_bin = [[C:\llama.cpp\llama-b12849-cuda-13.5-x64\llama-tokenize.exe]]
 
 -- helper function to construct default params for llama-server,
 -- trying to best fit models into VRAM and maximize performance, effective for MoE models
@@ -111,7 +109,8 @@ function get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
 	if type(b)=="number" then args = concat_arrays(args,{"-b",tostring(b)}) end
 	if type(ctk)=="string" then args = concat_arrays(args,{"-ctk",ctk}) end
 	if type(ctv)=="string" then args = concat_arrays(args,{"-ctv",ctv}) end
-	return concat_arrays(args, {"-m", gguf})
+	if type(gguf)=="string" and gguf~="" then args = concat_arrays(args,{"-m", gguf}) end
+	return args
 end
 
 -- helper function for creating new model table from current table, but with additional cmdline arguments for model variants
@@ -128,28 +127,26 @@ function clone_with_extra_args(source_model, extra_args, target_name)
 end
 
 function concat_args_with_ngram_map(base_args, extra_args)
-	local args_with_ngram = concat_arrays(base_args, {"--spec-type", "ngram-map-k", "--spec-ngram-size-n", "8", "--spec-ngram-size-m", "8", "--spec-ngram-min-hits", "2"})
-	return concat_arrays(args_with_ngram, extra_args)
+	local args = concat_arrays(base_args, extra_args)
+	return concat_arrays(args, {"--spec-type", "ngram-map-k", "--spec-ngram-map-k-size-n", "8", "--spec-ngram-map-k-size-m", "8", "--spec-ngram-map-k-min-hits", "2"})
 end
 
 function concat_args_with_ngram_mod(base_args, extra_args)
-	local args_with_ngram = concat_arrays(base_args, {"--spec-type", "ngram-mod", "--spec-ngram-size-n", "24", "--draft-min", "48", "--draft-max", "64"})
-	return concat_arrays(args_with_ngram, extra_args)
+	local args = concat_arrays(base_args, extra_args)
+	return concat_arrays(args, {"--spec-type", "ngram-mod", "--spec-ngram-mod-n-match", "24", "--spec-ngram-mod-n-min", "48", "--spec-ngram-mod-n-max", "64"})
 end
 
 -- Qwen3-MoE model examples suitable for HW configs with 32G RAM + 8G VRAM, fast SSD is highly recommended
 -- 30B models with Q3 quants will leave extra space for other programs, 80B models will fill almost all RAM.
 
--- https://huggingface.co/unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF/tree/main
--- https://huggingface.co/unsloth/Qwen3-30B-A3B-Thinking-2507-GGUF/tree/main
--- https://huggingface.co/unsloth/Qwen3-Coder-Next-GGUF/tree/main
+-- https://huggingface.co/unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF
+-- https://huggingface.co/unsloth/Qwen3-30B-A3B-Thinking-2507-GGUF
 qwen3_30b_instruct_gguf = [[C:\Qwen\Qwen3-30B-A3B-Instruct-2507-UD-Q3_K_XL.gguf]]
 qwen3_30b_thinking_gguf = [[C:\Qwen\Qwen3-30B-A3B-Thinking-2507-UD-Q3_K_XL.gguf]]
-qwen3_next_coder_gguf = [[C:\Qwen\Qwen3-Coder-Next-UD-Q2_K_XL.gguf]]
 
 function get_qwen3moe_instr_args(gguf, ctx_sz, ub, b, ctk, ctv)
 	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	return concat_arrays(args, {"--jinja", "--reasoning-format", "none", "--temp", "0.7", "--min-p", "0.00", "--top-p", "0.80", "--top-k", "20", "--presence-penalty", "0.1", "--repeat-penalty", "1.05"})
+	return concat_args_with_ngram_mod(args, {"--jinja", "--reasoning-format", "none", "--temp", "0.7", "--min-p", "0.00", "--top-p", "0.80", "--top-k", "20", "--presence-penalty", "0.1", "--repeat-penalty", "1.05"})
 end
 
 -- you may lower RAM usage a bit by lowering 'ub' parameter from 2048 to 512, however this will slow down prompt processing
@@ -167,26 +164,9 @@ qwen3_30b_instruct_model = {
 	},
 }
 
-function get_qwen3moe_next_coder_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	return concat_arrays(args, {"--temp", "1.0", "--top-p", "0.95", "--min-p", "0.01", "--top-k", "40", "--jinja"})
-end
-
-qwen3_next_coder_model = {
-	engine = presets.engines.llamacpp,
-	name = "qwen3-next-coder",
-	connect = llama_url,
-	tokenization = { binary = llama_tokenize_bin, extra_args = { "-m", qwen3_next_coder_gguf }, extra_tokens_per_message = 8, extra_tokens = 0 },
-	variants = {
-		{ binary = llama_bin, args = get_qwen3moe_next_coder_args(qwen3_next_coder_gguf,40960,1024,2048), context = 40960 },
-		{ binary = llama_bin, args = get_qwen3moe_next_coder_args(qwen3_next_coder_gguf,81920,1024,2048), context = 81920 },
-		{ binary = llama_bin, args = get_qwen3moe_next_coder_args(qwen3_next_coder_gguf,122880,1024,2048), context = 122880 },
-	},
-}
-
 function get_qwen3moe_think_args(gguf, ctx_sz, ub, b, ctk, ctv)
 	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	return concat_arrays(args, {"--jinja", "--temp", "0.6", "--min-p", "0.00", "--top-p", "0.95", "--top-k", "20", "--presence-penalty", "0.1", "--repeat-penalty", "1.05"})
+	return concat_args_with_ngram_mod(args, {"--jinja", "--temp", "0.6", "--min-p", "0.00", "--top-p", "0.95", "--top-k", "20", "--presence-penalty", "0.1", "--repeat-penalty", "1.05"})
 end
 
 qwen3_30b_thinking_model = {
@@ -203,120 +183,165 @@ qwen3_30b_thinking_model = {
 	},
 }
 
+-- https://huggingface.co/mudler/Qwen3-Coder-Next-APEX-GGUF
+qwen3_next_coder_gguf = [[C:\Qwen\Qwen3-Coder-Next-APEX-I-Compact.gguf]]
+
+function get_qwen3moe_next_coder_args(gguf, ctx_sz, ub, b, ctk, ctv)
+	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
+	return concat_arrays(args, {"--load-mode", "mmap", "--temp", "1.0", "--top-p", "0.95", "--top-k", "40", "--min-p", "0.01"})
+end
+
+qwen3_next_coder_model = {
+	engine = presets.engines.llamacpp,
+	engine_startup_timeout = 120,
+	name = "qwen3-next-coder",
+	connect = llama_url,
+	tokenization = { binary = llama_tokenize_bin, extra_args = { "-m", qwen3_next_coder_gguf }, extra_tokens_per_message = 8, extra_tokens = 0 },
+	variants = {
+		{ binary = llama_bin, args = get_qwen3moe_next_coder_args(qwen3_next_coder_gguf, 40960,1024,2048), context = 40960 },
+		{ binary = llama_bin, args = get_qwen3moe_next_coder_args(qwen3_next_coder_gguf, 81920,1024,2048), context = 81920 },
+		{ binary = llama_bin, args = get_qwen3moe_next_coder_args(qwen3_next_coder_gguf, 122880,1024,2048), context = 122880 },
+	},
+}
+
+-- full path to llama binaries, download from https://github.com/unslothai/llama.cpp/releases
+llama_unsloth_bin = [[C:\llama.cpp\llama-unsloth-b13069-mix-eb52623-windows-x64-cuda13-newer\llama-server.exe]]
+llama_unsloth_tokenize_bin = [[C:\llama.cpp\llama-unsloth-b13069-mix-eb52623-windows-x64-cuda13-newer\llama-tokenize.exe]]
+
+function get_moe_args(gguf, mmproj, moe_cache, moe_share, ctx_sz, ub, b, mmap, ctk, ctv)
+	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
+
+	-- mmap
+	if type(mmap)=="boolean" and mmap==true then
+		args = concat_arrays(args,{"--load-mode", "mmap"})
+	else
+		args = concat_arrays(args,{"--load-mode", "none"})
+	end
+
+	-- moe cache
+	if type(moe_cache)=="number" and moe_cache > 0 then
+		args = concat_arrays(args,{"-cmoe", "--moe-cache-mib", tostring(moe_cache)})
+	elseif type(moe_cache)=="number" and  moe_cache < 0 then
+		args = concat_arrays(args,{"-ncmoe", tostring(0-moe_cache)})
+	elseif type(moe_cache)=="string" and moe_cache~="" then
+		args = concat_arrays(args,{"-cmoe", "--moe-cache-mib", moe_cache})
+	else
+		args = concat_arrays(args,{"-cmoe", "--moe-cache-mib", 0})
+	end
+
+	-- moe cache cpu share
+	if type(moe_share)=="number" and moe_share > 0 then
+		args = concat_arrays(args,{"--moe-cache-cpu-share", tostring(moe_share)})
+	end
+
+	-- mmproj
+	if type(mmproj)=="string" and mmproj~="" then
+		args = concat_arrays(args, {"-mm", mmproj, "--no-mmproj-offload"})
+	end
+
+	return args
+end
+
+
+-- https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF
+inkling2_gguf = [[C:\Inkling\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf]]
+inkling2_mmproj_gguf = [[C:\Inkling\mmproj-Inkling-2-Mini-BF16.gguf]]
+
+
+function get_inkling_args(gguf, mmproj, moe_cache, moe_share, ctx_sz, ub, b, mmap, ctk, ctv)
+	local args = get_moe_args(gguf, mmproj, moe_cache, moe_share, ctx_sz, ub, b, mmap, ctk, ctv)
+	return concat_arrays(args, {"--fit-target", "0", "--temp", "1.0", "--top-p", "1.0", "--top-k", "0", "--min-p", "0.0"})
+end
+
+inkling2_model = {
+	engine = presets.engines.llamacpp,
+	name = "inkling2",
+	connect = llama_url,
+	tokenization = { binary = llama_unsloth_tokenize_bin, extra_args = { "-m", inkling2_gguf }, extra_tokens_per_message = 15, extra_tokens = 0 },
+	variants = {
+		{ binary = llama_unsloth_bin, args = get_inkling_args(inkling2_gguf, inkling2_mmproj_gguf, 2048, 0.75, 131072, 1792, 1792, false, "q8_0", "q8_0"), context = 131072 },
+		{ binary = llama_unsloth_bin, args = get_inkling_args(inkling2_gguf, inkling2_mmproj_gguf,  768, 0.90, 262144, 1024, 1024, false, "q8_0", "q8_0"), context = 262144 },
+	},
+}
+
+inkling2_model_max     = clone_with_extra_args(inkling2_model, {"--reasoning-effort", "max"}, "inkling2-max")
+inkling2_model_high    = clone_with_extra_args(inkling2_model, {"--reasoning-effort", "high"}, "inkling2-high")
+inkling2_model_medium  = clone_with_extra_args(inkling2_model, {"--reasoning-effort", "medium"}, "inkling2-medium")
+inkling2_model_low     = clone_with_extra_args(inkling2_model, {"--reasoning-effort", "low"}, "inkling2-low")
+inkling2_model_minimal = clone_with_extra_args(inkling2_model, {"--reasoning-effort", "minimal"}, "inkling2-minimal")
+-- inkling2_model_none    = clone_with_extra_args(inkling2_model, {"--reasoning-effort", "none"}, "inkling2-none") -- not differs much from minimal
+
+
 -- https://huggingface.co/mudler/Qwen3.6-35B-A3B-APEX-MTP-GGUF
--- https://huggingface.co/mudler/Qwen3.6-35B-A3B-APEX-GGUF
-qwen36_35b_quality_gguf = [[C:\Qwen\Qwen3.6-35B-A3B-APEX-MTP-I-Quality.gguf]] -- works on 32G RAM + 8G VRAM
 qwen36_35b_compact_gguf = [[C:\Qwen\Qwen3.6-35B-A3B-APEX-MTP-I-Compact.gguf]]
 qwen36_35b_mmproj_gguf = [[C:\Qwen\Qwen3.6-35B-A3B-APEX-mmproj.gguf]]
 
--- use mmap when model takes significant part of ram, so we can avoid low memory condition
-function get_qwen36_35b_args(gguf, ctx_sz, ub, b, mmap, ctk, ctv)
-	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	if type(mmap)=="boolean" and mmap==true then args = concat_arrays(args,{"--mmap"}) else args = concat_arrays(args,{"--no-mmap"}) end
-	return concat_arrays(args, {"--fit-target", "0", "--temp", "0.6", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.00", "--presence-penalty", "0.0", "--repeat-penalty", "1.0"})
+function get_qwen_args(gguf, mmproj, moe_cache, moe_share, ctx_sz, ub, b, mmap, ctk, ctv)
+	local args = get_moe_args(gguf, mmproj, moe_cache, moe_share, ctx_sz, ub, b, mmap, ctk, ctv)
+	args = concat_arrays(args, {"--spec-type", "draft-mtp", "--spec-draft-n-max", "4"})
+	return concat_arrays(args, {"--image-min-tokens", "1024", "--fit-target", "0", "--temp", "0.6", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.00", "--presence-penalty", "0.0", "--repeat-penalty", "1.0"})
 end
 
-function get_qwen36_35b_mtp_args(gguf, ctx_sz, ub, b, mmap, ctk, ctv)
-	local args = get_qwen36_35b_args(gguf, ctx_sz, ub, b, mmap, ctk, ctv)
-	-- , "--fit", "off", "-ngl", "999", "-cmoe"
-	return concat_arrays(args, {"--spec-type", "draft-mtp", "--spec-draft-n-max", "2"})
-end
-
-qwen36_35b_quality_model = {
+qwen36_35b_model = {
 	engine = presets.engines.llamacpp,
-	name = "qwen3.6-35b-quality",
+	name = "qwen3.6-35b",
 	connect = llama_url,
-	tokenization = { binary = llama_tokenize_bin, extra_args = { "-m", qwen36_35b_quality_gguf }, extra_tokens_per_message = 12, extra_tokens = 0 },
+	tokenization = { binary = llama_unsloth_tokenize_bin, extra_args = { "-m", qwen36_35b_compact_gguf }, extra_tokens_per_message = 12, extra_tokens = 0 },
 	variants = {
-		{ binary = llama_bin, args = get_qwen36_35b_mtp_args(qwen36_35b_quality_gguf,51200,1536,1536,true), context = 51200 },
-		{ binary = llama_bin, args = get_qwen36_35b_mtp_args(qwen36_35b_quality_gguf,102400,1024,1024,true), context = 102400 },
-		{ binary = llama_bin, args = get_qwen36_35b_args(qwen36_35b_quality_gguf,153600,1024,1024,true), context = 153600 },
+		{ binary = llama_unsloth_bin, args = get_qwen_args(qwen36_35b_compact_gguf, qwen36_35b_mmproj_gguf, 1024, 0.95, 131072, 1280, 1280, false), context = 131072 },
+		{ binary = llama_unsloth_bin, args = get_qwen_args(qwen36_35b_compact_gguf, qwen36_35b_mmproj_gguf, 0   , 0.98, 262144, 1024, 1024, false, "q8_0", "q8_0"), context = 262144 },
 	},
 }
 
-qwen36_35b_quality_instruct_model = clone_with_extra_args(qwen36_35b_quality_model, {"--temp", "0.7", "--top-p", "0.80", "--presence-penalty", "1.5", "--reasoning", "off"}, "qwen3.6-35b-quality-instruct")
+qwen36_35b_instruct_model = clone_with_extra_args(qwen36_35b_model, {"--temp", "0.7", "--top-p", "0.80", "--presence-penalty", "1.5", "--reasoning", "off"}, "qwen3.6-35b-instruct")
 
-qwen36_35b_compact_model = {
-	engine = presets.engines.llamacpp,
-	name = "qwen3.6-35b-compact",
-	connect = llama_url,
-	tokenization = { binary = llama_tokenize_bin, extra_args = { "-m", qwen36_35b_compact_gguf }, extra_tokens_per_message = 12, extra_tokens = 0 },
-	variants = {
-		{ binary = llama_bin, args = get_qwen36_35b_mtp_args(qwen36_35b_compact_gguf,25600,1536,1536), context = 25600 },
-		{ binary = llama_bin, args = get_qwen36_35b_mtp_args(qwen36_35b_compact_gguf,51200,1536,1536), context = 51200 },
-		{ binary = llama_bin, args = get_qwen36_35b_mtp_args(qwen36_35b_compact_gguf,102400,1024,1024), context = 102400 },
-		{ binary = llama_bin, args = get_qwen36_35b_args(qwen36_35b_compact_gguf,153600,1024,1024), context = 153600 },
-	},
-}
 
-qwen36_35b_compact_instruct_model = clone_with_extra_args(qwen36_35b_compact_model, {"--temp", "0.7", "--top-p", "0.80", "--presence-penalty", "1.5", "--reasoning", "off"}, "qwen3.6-35b-compact-instruct")
+qwen4_35b_gsq_gguf = [[C:\Qwen\Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf]]
+qwen4_35b_ngram_gguf = [[C:\Qwen\Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00002-of-00002.gguf]] -- BF16
+qwen4_35b_mmproj_gguf = [[C:\Qwen\mmproj-Qwen4-35B-A3B-BF16.gguf]]
 
-function get_qwen36_35b_image_args(gguf, ctx_sz, ub, b, mmap, ctk, ctv)
-	local args = get_qwen36_35b_args(gguf, ctx_sz, ub, b, mmap, ctk, ctv)
-	return concat_arrays(args, {"-mm", qwen36_35b_mmproj_gguf, "--mmproj-offload", "--image-min-tokens", "1024", "--image-max-tokens", "8192", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.00", "--presence-penalty", "1.5", "--repeat-penalty", "1.0" })
+qwen4_35b_multilingual_fix_gguf = [[C:\Qwen\Qwen4-35B-A3B-multilingual-fix-v3.1.gguf]]
+qwen4_35b_ru_fix_gguf = [[C:\Qwen\Qwen4-35B-A3B-ru-fix.gguf]]
+
+qwen4_35b_multilingual_fix = {"--lora", qwen4_35b_multilingual_fix_gguf}
+qwen4_35b_ru_fix = {"--lora", qwen4_35b_ru_fix_gguf}
+
+function get_qwen4_args(gguf, ngram, mmproj, mtp, nmax, moe_cache, moe_share, ctx_sz, ub, b, mmap, ctk, ctv, extra)
+	local args = get_moe_args(gguf, mmproj, moe_cache, moe_share, ctx_sz, ub, b, mmap, ctk, ctv)
+
+	if type(ngram)=="string" and ngram~="" then
+		args = concat_arrays(args, {"--ple", ngram})
+	end
+
+	if type(mtp)=="boolean" and mtp==true then
+		args = concat_arrays(args, {"--spec-type", "draft-mtp", "--spec-draft-n-max", tostring(nmax)})
+	end
+
+	args=concat_arrays(args, {"--image-min-tokens", "1024", "--image-max-tokens", "4096", "--fit-target", "0", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"})
+	args=concat_arrays(args, {"--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.00", "--presence-penalty", "0.0", "--repeat-penalty", "1.0"})
+
+	if type(extra)=="table" then
+		args=concat_arrays(args, extra)
+	end
+
+	return args
 end
 
-qwen36_35b_image_model = {
+qwen4_35b_model = {
 	engine = presets.engines.llamacpp,
-	name = "qwen3.6-35b-image",
+	name = "qwen4-35b",
 	connect = llama_url,
-	tokenization = { binary = llama_tokenize_bin, extra_args = { "-m", qwen36_35b_compact_gguf }, extra_tokens_per_message = 12, extra_tokens = 0 },
+	tokenization = { binary = llama_unsloth_tokenize_bin, extra_args = { "-m", qwen4_35b_gsq_gguf }, extra_tokens_per_message = 25, extra_tokens = 0 },
 	variants = {
-		{ binary = llama_bin, args = get_qwen36_35b_image_args(qwen36_35b_compact_gguf,51200,2048,2048), context = 51200 },
-		{ binary = llama_bin, args = get_qwen36_35b_image_args(qwen36_35b_compact_gguf,102400,2048,2048), context = 102400 },
-		{ binary = llama_bin, args = get_qwen36_35b_image_args(qwen36_35b_compact_gguf,153600,1024,2048), context = 153600 },
+		{ binary = llama_unsloth_bin, args = get_qwen4_args(qwen4_35b_gsq_gguf, "", qwen4_35b_mmproj_gguf, true, 2, 0, 0.90, 131072, 1536, 1536, true, "q8_0", "q8_0", qwen4_35b_ru_fix), context = 131072 },
+		{ binary = llama_unsloth_bin, args = get_qwen4_args(qwen4_35b_gsq_gguf, "", qwen4_35b_mmproj_gguf, false, 2, 0, 0.95, 262144, 768, 768, true, "q8_0", "q8_0", qwen4_35b_ru_fix), context = 262144 },
 	},
 }
 
-qwen36_35b_image_instruct_model = clone_with_extra_args(qwen36_35b_image_model, {"--temp", "0.7", "--top-p", "0.80", "--presence-penalty", "1.5", "--reasoning", "off"}, "qwen3.6-35b-image-instruct")
-
--- https://huggingface.co/unsloth/GLM-4.7-Flash-GGUF
-glm_47_flash_gguf = [[C:\GLM\GLM-4.7-Flash-UD-Q5_K_XL.gguf]]
-
--- "--temp", "0.7", "--top-p", "1.0", -- for tool calling
--- "--temp", "1.0", "--top-p", "0.95", -- for general use-case
-function get_glm_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	return concat_arrays(args, {"--jinja", "--temp", "0.7", "--repeat-penalty", "1.0"})
-end
-
-glm_47_flash_model = {
-	engine = presets.engines.llamacpp,
-	name = "glm-47-flash",
-	connect = llama_url,
-	tokenization = { binary = llama_tokenize_bin, extra_args = { "-m", glm_47_flash_gguf }, extra_tokens_per_message = 8, extra_tokens = 0 },
-	variants = {
-		{ binary = llama_bin, args = get_glm_args(glm_47_flash_gguf,30720,1024,2048), context = 30720 },
-		{ binary = llama_bin, args = get_glm_args(glm_47_flash_gguf,61440,2048,2048), context = 61440 },
-		{ binary = llama_bin, args = get_glm_args(glm_47_flash_gguf,81920,2048,2048,"q8_0","q8_0"), context = 81920 },
-		{ binary = llama_bin, args = get_glm_args(glm_47_flash_gguf,102400,2048,2048,"q8_0","q8_0"), context = 102400 },
-		{ binary = llama_bin, args = get_glm_args(glm_47_flash_gguf,122880,2048,2048,"q8_0","q8_0"), context = 122880 },
-	},
-}
-
-glm_47_flash_instruct_model = clone_with_extra_args(glm_47_flash_model, {"--reasoning", "off"}, "glm-47-flash-instruct")
-
--- https://huggingface.co/unsloth/gpt-oss-20b-GGUF
-gpt_oss_20_gguf = [[C:\Gpt\gpt-oss-20b-F16.gguf]]
-
-function get_gpt_oss_20_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	local args = get_llama_args(gguf, ctx_sz, ub, b, ctk, ctv)
-	return concat_arrays(args, {"--swa-checkpoints", "0", "--jinja", "--temp", "1.0", "--top-p", "1.0", "--top-k", "0"})
-end
-
-gpt_oss_20_model = {
-	engine = presets.engines.llamacpp,
-	name = "gpt-oss-20b-medium",
-	connect = llama_url,
-	tokenization = { binary = llama_tokenize_bin, extra_args = { "-m", gpt_oss_20_gguf }, extra_tokens_per_message = 8, extra_tokens = 65 },
-	variants = {
-		{ binary = llama_bin, args = get_gpt_oss_20_args(gpt_oss_20_gguf,40960,2048,2048), context = 40960 },
-		{ binary = llama_bin, args = get_gpt_oss_20_args(gpt_oss_20_gguf,81920,2048,2048), context = 81920 },
-		{ binary = llama_bin, args = get_gpt_oss_20_args(gpt_oss_20_gguf,131072,1024,2048), context = 131072 },
-	},
-}
-
-gpt_oss_20_low_model = clone_with_extra_args(gpt_oss_20_model, {"--chat-template-kwargs", [[{"reasoning_effort":"low"}]]}, "gpt-oss-20b-low")
+qwen4_35b_model_xhigh = clone_with_extra_args(qwen4_35b_model, {"--reasoning-effort", "xhigh"}, "qwen4-35b-xhigh")
+qwen4_35b_model_high = clone_with_extra_args(qwen4_35b_model, {"--reasoning-effort", "high"}, "qwen4-35b-high")
+qwen4_35b_model_low = clone_with_extra_args(qwen4_35b_model, {"--reasoning-effort", "low"}, "qwen4-35b-low")
+qwen4_35b_model_instruct = clone_with_extra_args(qwen4_35b_model, {"--reasoning", "off", "--temp", "0.7", "--top-p", "0.80", "--top-k", "20", "--min-p", "0.00", "--presence-penalty", "1.5"}, "qwen4-35b-instruct")
 
 -- https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-GGUF
 -- https://huggingface.co/unsloth/LFM2.5-8B-A1B-GGUF
@@ -372,18 +397,18 @@ llama_aux_args = {
 	"--host", tostring(llama_host),
 	"--port", tostring(llama_aux_port),
 	"--no-warmup",
-	"--no-webui",
 	"--verbosity", "2",
 	"-cram", "0", "-np", "1",
-	"--mmap",
+	"--no-ui",
+	"--load-mode","mmap",
 }
 
 -- full path to llama binaries, download from https://github.com/ggml-org/llama.cpp/releases
-llama_aux_bin = [[C:\llama.cpp\llama-b8069-cpu-x64\llama-server.exe]]
-llama_aux_tokenize_bin = [[C:\llama.cpp\llama-b8069-cpu-x64\llama-tokenize.exe]]
+llama_aux_bin = [[C:\llama.cpp\llama-b11397-cpu-x64\llama-server.exe]]
+llama_aux_tokenize_bin = [[C:\llama.cpp\llama-b11397-cpu-x64\llama-tokenize.exe]]
 
 -- https://huggingface.co/Casual-Autopsy/snowflake-arctic-embed-l-v2.0-gguf/tree/main
-snowflake_arctic_embed_gguf = [[C:\Embedding\snowflake-arctic-embed-l-v2.0-f16.gguf]]
+snowflake_arctic_embed_gguf = [[C:\Embedding\snowflake-arctic-embed-l-v2.0-bf16.gguf]]
 
 function get_arctic_args(gguf)
 	return concat_arrays(llama_aux_args,{"--embedding", "-c", "8192", "-ub", "4096", "-b", "4096", "-m", gguf})
@@ -391,7 +416,7 @@ end
 
 snowflake_arctic_embed_model = {
 	engine = presets.engines.llamacpp_secondary,
-	engine_idle_timeout = 10.0,
+	engine_idle_timeout = 60.0,
 	name = "snowflake-arctic-embed",
 	connect = llama_aux_url,
 	variants = {
@@ -403,16 +428,19 @@ models = {
 	qwen3_30b_instruct_model,
 	qwen3_30b_thinking_model,
 	qwen3_next_coder_model,
-	qwen36_35b_quality_model,
-	qwen36_35b_quality_instruct_model,
-	qwen36_35b_compact_model,
-	qwen36_35b_compact_instruct_model,
-	qwen36_35b_image_model,
-	qwen36_35b_image_instruct_model,
-	glm_47_flash_model,
-	glm_47_flash_instruct_model,
-	gpt_oss_20_model,
-	gpt_oss_20_low_model,
+	qwen36_35b_model,
+	qwen36_35b_instruct_model,
+	qwen4_35b_model,
+	qwen4_35b_model_xhigh,
+	qwen4_35b_model_high,
+	qwen4_35b_model_low,
+	qwen4_35b_model_instruct,
+	inkling2_model,
+	inkling2_model_max,
+	inkling2_model_high,
+	inkling2_model_medium,
+	inkling2_model_low,
+	inkling2_model_minimal,
 	lfm25_8B_model,
 	ministral_3_3b_instruct_model,
 	snowflake_arctic_embed_model,
