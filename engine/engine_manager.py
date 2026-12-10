@@ -118,11 +118,24 @@ class EngineManager:
                     f"models.{model_index}.variants.{variant_index}.context", 0
                 )
                 if current_context < context_required:
-                    self.logger.info(
-                        "Currently running engine context size is not sufficient for text query"
+                    # Reuse an undersized engine only if no variant offers
+                    # a larger context. Otherwise, switch to a larger variant.
+                    for i in self._cfg.get_table_seq(f"models.{model_index}.variants"):
+                        variant_context = self._cfg.get_int(
+                            f"models.{model_index}.variants.{i}.context", 0
+                        )
+                        if variant_context > current_context:
+                            self.logger.info(
+                                "Currently running engine context size is not sufficient for text query"
+                            )
+                            return False
+                    self.logger.warning(
+                        f"No variant for model '{self._current_model_name}' provides "
+                        f"the required context size {context_required}. "
+                        f"Using largest-context variant {variant_index} with "
+                        f"context size {current_context}; the request may fail."
                     )
-                    return False
-                # currently loaded model is suitable
+                # currently loaded model is suitable or is the best available fallback
                 return True
             else:
                 self.logger.info(
@@ -201,13 +214,19 @@ class EngineManager:
         cfg_engine_type = self._cfg.get(f"models.{model_index}.engine")
         # NOTE: engine specifig setup here:
         if cfg_engine_type == "llama.cpp":
-            # Iterate over model's variants and select first suitable variant
+            # Select the first suitable variant, tracking the largest context
+            # as a fallback when none can satisfy the request.
             context_required = required_config.get("context_size_required", sys.maxsize)
             variant_index = None
+            largest_variant_index = None
+            largest_context = None
             for i in self._cfg.get_table_seq(f"models.{model_index}.variants"):
                 variant_context = self._cfg.get_int(
                     f"models.{model_index}.variants.{i}.context", 0
                 )
+                if largest_context is None or variant_context > largest_context:
+                    largest_variant_index = i
+                    largest_context = variant_context
                 if variant_context >= context_required:
                     variant_index = i
                     self.logger.info(
@@ -215,9 +234,12 @@ class EngineManager:
                     )
                     break
             if variant_index is None:
-                raise ValueError(
-                    f"No suitable variant found for model '{model_name}' "
-                    f"with required context size {context_required}"
+                variant_index = largest_variant_index
+                self.logger.warning(
+                    f"No variant for model '{model_name}' provides "
+                    f"the required context size {context_required}. "
+                    f"Using largest-context variant {variant_index} with "
+                    f"context size {largest_context}; the request may fail."
                 )
             # write variant index to required_config, it will be set as current config at engine start
             required_config["variant_index"] = variant_index
