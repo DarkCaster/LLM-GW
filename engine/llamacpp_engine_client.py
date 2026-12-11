@@ -4,7 +4,7 @@ import sys
 import aiohttp
 import asyncio
 from .engine_client import EngineClient
-from .utils import parse_openai_request_content
+from .utils import count_openai_request_images, parse_openai_request_content
 
 
 class LlamaCppEngineClient(EngineClient):
@@ -18,6 +18,7 @@ class LlamaCppEngineClient(EngineClient):
         base_url: str,
         health_check_timeout: float,
         fallback_max_tokens: int,
+        default_image_tokens: int,
     ):
         """
         Initialize the llama.cpp engine client.
@@ -29,10 +30,12 @@ class LlamaCppEngineClient(EngineClient):
             fallback_max_tokens: Response token allowance for context-size
                 estimation and completion requests when both request response
                 limits are absent or null.
+            default_image_tokens: Fixed context-size allowance per image.
         """
         super().__init__()
         self._health_check_timeout = health_check_timeout
         self._fallback_max_tokens = fallback_max_tokens
+        self._default_image_tokens = default_image_tokens
         self._session = session
         self._base_url = base_url.rstrip("/")
         self._request_task = None
@@ -40,11 +43,24 @@ class LlamaCppEngineClient(EngineClient):
 
     async def estimate_tokens(self, request_data: dict) -> int:
         """
-        Estimate the required context size, including the response allowance.
+        Estimate context requirements, including response and image allowances.
 
-        Explicit max_tokens and max_completion_tokens values take priority over
-        the configured fallback. The request itself is not modified.
+        Explicit response limits take priority over the configured fallback.
+        Each image_url content item adds the configured fixed image allowance,
+        including when external tokenization fails. The request is not modified.
         """
+        image_count = count_openai_request_images(request_data)
+        image_tokens = image_count * self._default_image_tokens
+
+        def estimated_total(token_count: int, max_tokens: int) -> int:
+            total_tokens = token_count + max_tokens + image_tokens
+            self.logger.debug(
+                f"Token estimation: prompt={token_count}, max_tokens={max_tokens}, "
+                f"image_count={image_count}, image_tokens={image_tokens}, "
+                f"total={total_tokens}"
+            )
+            return total_tokens
+
         try:
             content_type, prompt, max_tokens, _ = parse_openai_request_content(
                 request_data,
@@ -52,7 +68,7 @@ class LlamaCppEngineClient(EngineClient):
             )
         except Exception as e:
             self.logger.error(f"Error parsing request_data: {e}")
-            return 1
+            return estimated_total(0, 1)
 
         if content_type == "messages":
             messages = request_data.get("messages")
@@ -67,16 +83,20 @@ class LlamaCppEngineClient(EngineClient):
                         self.logger.error(
                             f"/apply-template returned status {response.status}"
                         )
-                        return max_tokens
+                        return estimated_total(0, max_tokens)
                     template_result = await response.json()
             except Exception as e:
                 self.logger.error(f"Error calling /apply-template: {e}")
-                return max_tokens
+                return estimated_total(0, max_tokens)
+
+            if not isinstance(template_result, dict):
+                self.logger.error("Invalid /apply-template response: expected an object")
+                return estimated_total(0, max_tokens)
 
             prompt = template_result.get("prompt")
             if prompt is None:
                 self.logger.error("No prompt field in /apply-template response")
-                return max_tokens
+                return estimated_total(0, max_tokens)
         else:
             self.logger.warning(
                 "Trying to estimate token-count for unsupported request type or content"
@@ -91,24 +111,22 @@ class LlamaCppEngineClient(EngineClient):
             ) as response:
                 if response.status != 200:
                     self.logger.error(f"/tokenize returned status {response.status}")
-                    return max_tokens
+                    return estimated_total(0, max_tokens)
                 tokenize_result = await response.json()
         except Exception as e:
             self.logger.error(f"Error calling /tokenize: {e}")
-            return max_tokens
+            return estimated_total(0, max_tokens)
+
+        if not isinstance(tokenize_result, dict):
+            self.logger.error("Invalid /tokenize response: expected an object")
+            return estimated_total(0, max_tokens)
 
         tokens = tokenize_result.get("tokens")
-        if tokens is None or not isinstance(tokens, list):
+        if not isinstance(tokens, list):
             self.logger.error("No tokens field (or not a list) in /tokenize response")
-            return max_tokens
+            return estimated_total(0, max_tokens)
 
-        token_count = len(tokens)
-        total_tokens = token_count + max_tokens
-        self.logger.debug(
-            f"Token estimation: prompt={token_count}, max_tokens={max_tokens}, "
-            f"total={total_tokens}"
-        )
-        return total_tokens
+        return estimated_total(len(tokens), max_tokens)
 
     async def forward_request(
         self, path: str, request_data: dict

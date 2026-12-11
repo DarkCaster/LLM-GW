@@ -30,6 +30,13 @@ server = {
 	-- Inheritance: server -> model -> model variant; each level can override it.
 	fallback_max_tokens = 4096,
 
+	-- Fixed token allowance per image for context-size estimation.
+	-- Each image_url content item adds this many tokens; images are not downloaded
+	-- or inspected. Does not affect embeddings or modify forwarded requests.
+	-- Optional, defaults to 2048; must be a positive finite integer.
+	-- Inheritance: server -> model -> model variant; each level can override it.
+	default_image_tokens = 2048,
+
 	-- Debug, optional, uncomment to enable
 	-- dumps_dir = "dumps" -- dump incoming requests and answers and place it to logfiles inside this directory
 	-- clear_dumps_on_start = false -- on startup, remove old dump-files from dumps_dir
@@ -47,6 +54,9 @@ example_model = {
 	-- fallback_max_tokens = 8192, -- optional; inherits server.fallback_max_tokens; must be a positive finite integer
 	-- Standalone tokenization uses this model-level value before a variant is selected.
 	-- Engine-based tokenization uses the running variant's effective value.
+	-- default_image_tokens = 4096, -- optional; inherits server.default_image_tokens; must be a positive finite integer
+	-- Standalone tokenization uses this model-level per-image allowance.
+	-- Engine-based tokenization uses the running variant's effective allowance.
 	-- health_check_timeout = 5.00, -- optional param, if missing, it will use server.health_check_timeout, must be > 0
 	-- engine_startup_timeout = 60.0, -- optional param, if missing, it will use server.engine_startup_timeout, must be > 0
 	-- engine_idle_timeout = 120.0, -- optional param, if missing, it will use server.engine_startup_timeout, must be > 0
@@ -66,6 +76,7 @@ example_model = {
 			args = {"-np","1","-ngl","999","-cmoe","-c","32000","-ctk","q8_0","-ctv","q8_0","-ub","4096","-b","4096","--mmap","-m", "/path/to/model.gguf/file"},
 			context = 32000, -- context size provided by this variant, used to choose what variant to load to process incoming query
 			-- fallback_max_tokens = 2048, -- optional; inherits this model's fallback_max_tokens; must be a positive finite integer
+			-- default_image_tokens = 1024, -- optional; inherits this model's default_image_tokens; must be a positive finite integer
 			-- engine_startup_timeout = 60.0, -- optional param, if missing, it will use <this model>.engine_startup_timeout
 			-- health_check_timeout = 5.00, -- optional param, if missing, it will use <this model>.health_check_timeout, must be > 0
 			-- engine_idle_timeout = 120.0, -- optional param, if missing, it will use <this model>.engine_startup_timeout, must be > 0
@@ -76,6 +87,7 @@ example_model = {
 			args = {"-np","1","-ngl","999","-cmoe","-c","64000","-ctk","q8_0","-ctv","q8_0","-ub","2048","-b","4096","--mmap","-m", "/path/to/model.gguf/file"},
 			context = 64000, -- context size provided by this variant, used to choose what variant to load to process incoming query
 			-- fallback_max_tokens = 8192, -- optional; inherits this model's fallback_max_tokens; must be a positive finite integer
+			-- default_image_tokens = 4096, -- optional; inherits this model's default_image_tokens; must be a positive finite integer
 		},
 	},
 }

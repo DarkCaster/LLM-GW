@@ -56,6 +56,11 @@ local function check_llamacpp_variant(variant, model_name, variant_index, model)
 		variant.fallback_max_tokens = model.fallback_max_tokens
 	end
 	assert_positive_integer(variant.fallback_max_tokens, base_path .. ".fallback_max_tokens")
+	-- Inherit the per-image token allowance from the model unless overridden
+	if variant.default_image_tokens == nil then
+		variant.default_image_tokens = model.default_image_tokens
+	end
+	assert_positive_integer(variant.default_image_tokens, base_path .. ".default_image_tokens")
 	-- Set defaults for optional timeout parameters
 	variant.health_check_timeout = variant.health_check_timeout or model.health_check_timeout
 	variant.engine_startup_timeout = variant.engine_startup_timeout or model.engine_startup_timeout
@@ -101,6 +106,11 @@ local function check_model(model, model_name)
 		model.fallback_max_tokens = server.fallback_max_tokens
 	end
 	assert_positive_integer(model.fallback_max_tokens, base_path .. ".fallback_max_tokens")
+	-- Inherit the per-image token allowance from the server unless overridden
+	if model.default_image_tokens == nil then
+		model.default_image_tokens = server.default_image_tokens
+	end
+	assert_positive_integer(model.default_image_tokens, base_path .. ".default_image_tokens")
 	-- Set defaults for optional timeout parameters
 	model.health_check_timeout = model.health_check_timeout or server.health_check_timeout
 	model.engine_startup_timeout = model.engine_startup_timeout or server.engine_startup_timeout
@@ -170,6 +180,12 @@ if server.fallback_max_tokens == nil then
 	server.fallback_max_tokens = 4096
 end
 assert_positive_integer(server.fallback_max_tokens, "server.fallback_max_tokens")
+
+-- Check default_image_tokens (optional, defaults to 2048)
+if server.default_image_tokens == nil then
+	server.default_image_tokens = 2048
+end
+assert_positive_integer(server.default_image_tokens, "server.default_image_tokens")
 
 -- Check dumps_dir (optional)
 if server.dumps_dir ~= nil then

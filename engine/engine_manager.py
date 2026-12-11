@@ -175,6 +175,9 @@ class EngineManager:
                 fallback_max_tokens=self._cfg.get_int(
                     f"models.{model_index}.fallback_max_tokens"
                 ),
+                default_image_tokens=self._cfg.get_int(
+                    f"models.{model_index}.default_image_tokens"
+                ),
             )
         else:
             raise ValueError(f"Engine type '{cfg_engine_type}' not supported.")
@@ -329,6 +332,9 @@ class EngineManager:
                 health_check_timeout,
                 fallback_max_tokens=self._cfg.get_int(
                     f"{variant_key}.fallback_max_tokens"
+                ),
+                default_image_tokens=self._cfg.get_int(
+                    f"{variant_key}.default_image_tokens"
                 ),
             )
             workdir = os.path.dirname(os.path.abspath(binary))

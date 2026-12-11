@@ -249,6 +249,7 @@ class TestEngineManager(unittest.IsolatedAsyncioTestCase):
 class TestEngineManagerFallbackMaxTokens(unittest.IsolatedAsyncioTestCase):
     MODEL_NAME = "test-model"
     MODEL_FALLBACK = 8192
+    MODEL_IMAGE_TOKENS = 4096
 
     def setUp(self):
         self.session = MagicMock(spec=aiohttp.ClientSession)
@@ -256,9 +257,11 @@ class TestEngineManagerFallbackMaxTokens(unittest.IsolatedAsyncioTestCase):
         # These are effective values after Lua validation and inheritance.
         self.values = {
             "server.fallback_max_tokens": 2048,
+            "server.default_image_tokens": 2048,
             "models.1.name": self.MODEL_NAME,
             "models.1.engine": "llama.cpp",
             "models.1.fallback_max_tokens": self.MODEL_FALLBACK,
+            "models.1.default_image_tokens": self.MODEL_IMAGE_TOKENS,
             "models.1.tokenization.binary": "/unused/llama-tokenize",
             "models.1.tokenization.extra_tokens_per_message": 8,
             "models.1.tokenization.extra_tokens": 16,
@@ -267,9 +270,9 @@ class TestEngineManagerFallbackMaxTokens(unittest.IsolatedAsyncioTestCase):
         self.lists = {
             "models.1.tokenization.final_args": self.tokenizer_args,
         }
-        for index, context, fallback in (
-            (1, 16384, self.MODEL_FALLBACK),
-            (2, 32768, 1024),
+        for index, context, fallback, image_tokens in (
+            (1, 16384, self.MODEL_FALLBACK, self.MODEL_IMAGE_TOKENS),
+            (2, 32768, 1024, 512),
         ):
             key = f"models.1.variants.{index}"
             self.values.update(
@@ -278,6 +281,7 @@ class TestEngineManagerFallbackMaxTokens(unittest.IsolatedAsyncioTestCase):
                     f"{key}.connect": "http://127.0.0.1:8080",
                     f"{key}.context": context,
                     f"{key}.fallback_max_tokens": fallback,
+                    f"{key}.default_image_tokens": image_tokens,
                     f"{key}.health_check_timeout": 5.0,
                     f"{key}.engine_startup_timeout": 60.0,
                     f"{key}.engine_idle_timeout": 120.0,
@@ -325,6 +329,7 @@ class TestEngineManagerFallbackMaxTokens(unittest.IsolatedAsyncioTestCase):
             "/unused/llama-tokenize",
             self.tokenizer_args,
             fallback_max_tokens=self.MODEL_FALLBACK,
+            default_image_tokens=self.MODEL_IMAGE_TOKENS,
         )
         self.assertIs(tokenizer, tokenizer_class.return_value)
         self.process_class.assert_not_called()
@@ -352,9 +357,14 @@ class TestEngineManagerFallbackMaxTokens(unittest.IsolatedAsyncioTestCase):
         tokenizer_class.assert_not_called()
 
     async def test_engine_client_receives_selected_variant_fallback(self):
-        for required_context, variant_index, expected_fallback in (
-            (10000, 1, self.MODEL_FALLBACK),
-            (20000, 2, 1024),
+        for (
+            required_context,
+            variant_index,
+            expected_fallback,
+            expected_image_tokens,
+        ) in (
+            (10000, 1, self.MODEL_FALLBACK, self.MODEL_IMAGE_TOKENS),
+            (20000, 2, 1024, 512),
         ):
             with self.subTest(variant_index=variant_index):
                 await self.manager.stop_current_engine()
@@ -376,6 +386,7 @@ class TestEngineManagerFallbackMaxTokens(unittest.IsolatedAsyncioTestCase):
                     "http://127.0.0.1:8080",
                     5.0,
                     fallback_max_tokens=expected_fallback,
+                    default_image_tokens=expected_image_tokens,
                 )
                 self.assertIs(client, client_class.return_value)
                 self.assertEqual(timeout, 120.0)
@@ -426,6 +437,137 @@ class TestEngineManagerFallbackMaxTokens(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(config["variant_index"], 2)
         self.assertEqual(result, 3 + 1024)
         self.log.warning.assert_called_once()
+
+    def _image_request(self):
+        return {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Describe these images."},
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "https://example.com/image.png"
+                            },
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "data:image/png;base64,aW1hZ2U="
+                            },
+                        },
+                    ],
+                }
+            ],
+            "max_tokens": 128,
+        }
+
+    def _assert_image_estimation_log(self, image_count, image_tokens):
+        messages = []
+        for call in self.log.debug.call_args_list:
+            message = str(call.args[0])
+            if len(call.args) > 1:
+                message = message % call.args[1:]
+            messages.append(message)
+
+        self.assertTrue(
+            any(
+                "Token estimation:" in message
+                and f"image_count={image_count}" in message
+                and f"image_tokens={image_tokens}" in message
+                for message in messages
+            ),
+            f"Expected image estimation details, got: {messages!r}",
+        )
+
+    def _http_response(self, payload, status=200):
+        response = MagicMock(spec=aiohttp.ClientResponse)
+        response.status = status
+        response.json = AsyncMock(return_value=payload)
+        context_manager = MagicMock()
+        context_manager.__aenter__ = AsyncMock(return_value=response)
+        context_manager.__aexit__ = AsyncMock(return_value=False)
+        return context_manager
+
+    async def test_local_tokenizer_uses_model_image_allowance_in_estimation(self):
+        tokenizer = await self.manager.ensure_local_tokenizer(self.MODEL_NAME)
+        process = MagicMock()
+        process.communicate = AsyncMock(return_value=(b"[10, 20, 30]", b""))
+
+        with patch(
+            "engine.llamacpp_standalone_tokenizer.asyncio.subprocess."
+            "create_subprocess_exec",
+            new_callable=AsyncMock,
+            return_value=process,
+        ):
+            result = await tokenizer.estimate_tokens(self._image_request())
+
+        image_tokens = 2 * self.MODEL_IMAGE_TOKENS
+        self.assertEqual(result, 3 + 128 + 8 + 16 + image_tokens)
+        process.communicate.assert_awaited_once_with(
+            input=b"Describe these images."
+        )
+        self._assert_image_estimation_log(2, image_tokens)
+        self.log.warning.assert_not_called()
+
+    async def test_local_tokenizer_preserves_model_image_allowance_on_failure(self):
+        tokenizer = await self.manager.ensure_local_tokenizer(self.MODEL_NAME)
+
+        with patch(
+            "engine.llamacpp_standalone_tokenizer.asyncio.subprocess."
+            "create_subprocess_exec",
+            new_callable=AsyncMock,
+            side_effect=OSError("Tokenizer executable unavailable"),
+        ):
+            result = await tokenizer.estimate_tokens(self._image_request())
+
+        image_tokens = 2 * self.MODEL_IMAGE_TOKENS
+        self.assertEqual(result, 128 + image_tokens)
+        self._assert_image_estimation_log(2, image_tokens)
+
+    async def test_engine_client_uses_selected_variant_image_allowance(self):
+        for required_context, variant_index, allowance in (
+            (10000, 1, self.MODEL_IMAGE_TOKENS),
+            (20000, 2, 512),
+        ):
+            with self.subTest(variant_index=variant_index):
+                await self.manager.stop_current_engine()
+                config = {
+                    "operation": "text_query",
+                    "context_size_required": required_context,
+                }
+                client, _ = await self.manager.ensure_engine(
+                    self.MODEL_NAME, config
+                )
+                self.session.post.side_effect = [
+                    self._http_response({"prompt": "Templated prompt"}),
+                    self._http_response({"tokens": [10, 20, 30]}),
+                ]
+                self.log.reset_mock()
+
+                result = await client.estimate_tokens(self._image_request())
+
+                self.assertEqual(config["variant_index"], variant_index)
+                self.assertEqual(result, 3 + 128 + 2 * allowance)
+                self._assert_image_estimation_log(2, 2 * allowance)
+                self.log.warning.assert_not_called()
+
+    async def test_engine_client_preserves_variant_image_allowance_on_failure(self):
+        config = {
+            "operation": "text_query",
+            "context_size_required": 20000,
+        }
+        client, _ = await self.manager.ensure_engine(self.MODEL_NAME, config)
+        self.session.post.side_effect = [
+            self._http_response({"error": "Template unavailable"}, status=500),
+        ]
+
+        result = await client.estimate_tokens(self._image_request())
+
+        self.assertEqual(config["variant_index"], 2)
+        self.assertEqual(result, 128 + 2 * 512)
+        self._assert_image_estimation_log(2, 2 * 512)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,34 @@
 import logger
 
 
+def count_openai_request_images(request_data: dict) -> int:
+    """
+    Count image_url content items in OpenAI chat messages.
+
+    Each occurrence counts as one image, including repeated URLs and inline
+    data URLs. Images are not downloaded or inspected, and the request is not
+    modified.
+    """
+    messages = request_data.get("messages")
+    if not isinstance(messages, list):
+        return 0
+
+    image_count = 0
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "image_url":
+                image_count += 1
+
+    return image_count
+
+
 def parse_openai_request_content(
     request_data: dict, fallback_max_tokens: int
 ) -> tuple[str, str, int, int]:
