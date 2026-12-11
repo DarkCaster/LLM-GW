@@ -27,7 +27,8 @@ class LlamaCppEngineClient(EngineClient):
             base_url: Base URL for the llama.cpp server.
             health_check_timeout: Health check timeout in seconds.
             fallback_max_tokens: Response token allowance for context-size
-                estimation when both request response limits are absent or null.
+                estimation and completion requests when both request response
+                limits are absent or null.
         """
         super().__init__()
         self._health_check_timeout = health_check_timeout
@@ -115,15 +116,29 @@ class LlamaCppEngineClient(EngineClient):
         """
         Forward a request to the llama.cpp server.
 
+        For completion endpoints, supply max_completion_tokens from the selected
+        variant's fallback when both response limits are absent or null.
+        Explicit limits, including zero, are preserved. Embedding requests and
+        the original request dictionary are not modified.
+
         Returns:
             ClientResponse that the caller must release after use.
         """
+        forwarded_data = request_data
+        if (
+            path in ("/v1/chat/completions", "/v1/completions")
+            and request_data.get("max_tokens") is None
+            and request_data.get("max_completion_tokens") is None
+        ):
+            forwarded_data = request_data.copy()
+            forwarded_data["max_completion_tokens"] = self._fallback_max_tokens
+
         full_url = f"{self._base_url}{path}"
         self.logger.debug(f"Forwarding request to {full_url}")
         self._request_task = asyncio.create_task(
             self._session.post(
                 full_url,
-                json=request_data,
+                json=forwarded_data,
                 headers={"Content-Type": "application/json"},
                 timeout=aiohttp.ClientTimeout(total=sys.maxsize),
             )

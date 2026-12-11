@@ -1,3 +1,4 @@
+import copy
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -230,6 +231,228 @@ class TestLlamaCppEngineClientTokenEstimation(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, 512)
         self.log.warning.assert_not_called()
+
+
+class TestLlamaCppEngineClientRequestForwarding(unittest.IsolatedAsyncioTestCase):
+    BASE_URL = "http://127.0.0.1:8080"
+    FALLBACK_MAX_TOKENS = 2048
+    COMPLETION_PATHS = ("/v1/chat/completions", "/v1/completions")
+
+    def setUp(self):
+        logger_patch = patch(
+            "engine.engine_client.logger.get_logger",
+            return_value=MagicMock(),
+        )
+        logger_patch.start()
+        self.addCleanup(logger_patch.stop)
+
+        self.response = MagicMock(spec=aiohttp.ClientResponse)
+        self.session = MagicMock(spec=aiohttp.ClientSession)
+        # forward_request schedules the POST coroutine with asyncio.create_task.
+        self.session.post = AsyncMock(return_value=self.response)
+        self.client = self._make_client(self.FALLBACK_MAX_TOKENS)
+
+    def _make_client(self, fallback_max_tokens):
+        return LlamaCppEngineClient(
+            self.session,
+            self.BASE_URL,
+            health_check_timeout=5.0,
+            fallback_max_tokens=fallback_max_tokens,
+        )
+
+    def _request(self, path, **fields):
+        request_data = {"model": "test-model"}
+        if path == "/v1/chat/completions":
+            request_data["messages"] = [{"role": "user", "content": "Hello"}]
+        elif path == "/v1/completions":
+            request_data["prompt"] = "Hello"
+        else:
+            request_data["input"] = "Hello"
+        request_data.update(fields)
+        return request_data
+
+    async def _forward(self, path, request_data, client=None):
+        original = copy.deepcopy(request_data)
+        self.session.post.reset_mock()
+
+        result = await (client or self.client).forward_request(path, request_data)
+
+        self.assertIs(result, self.response)
+        self.session.post.assert_awaited_once()
+        call = self.session.post.call_args
+        self.assertEqual(call.args, (f"{self.BASE_URL}{path}",))
+        self.assertEqual(
+            call.kwargs["headers"],
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(request_data, original)
+        return call.kwargs["json"]
+
+    async def test_missing_limits_add_max_completion_tokens(self):
+        for path in self.COMPLETION_PATHS:
+            with self.subTest(path=path):
+                request_data = self._request(path)
+
+                forwarded = await self._forward(path, request_data)
+
+                self.assertEqual(
+                    forwarded,
+                    {
+                        **request_data,
+                        "max_completion_tokens": self.FALLBACK_MAX_TOKENS,
+                    },
+                )
+                self.assertNotIn("max_tokens", forwarded)
+                self.assertIsNot(forwarded, request_data)
+
+    async def test_null_limits_add_max_completion_tokens(self):
+        cases = (
+            {"max_tokens": None},
+            {"max_completion_tokens": None},
+            {"max_tokens": None, "max_completion_tokens": None},
+        )
+        for path in self.COMPLETION_PATHS:
+            for fields in cases:
+                with self.subTest(path=path, fields=fields):
+                    request_data = self._request(path, **fields)
+
+                    forwarded = await self._forward(path, request_data)
+
+                    self.assertEqual(
+                        forwarded,
+                        {
+                            **request_data,
+                            "max_completion_tokens": self.FALLBACK_MAX_TOKENS,
+                        },
+                    )
+                    self.assertIsNot(forwarded, request_data)
+
+    async def test_explicit_limits_are_forwarded_unchanged(self):
+        cases = (
+            {"max_tokens": 512},
+            {"max_completion_tokens": 1024},
+            {"max_tokens": 512, "max_completion_tokens": 1024},
+            {"max_tokens": None, "max_completion_tokens": 1024},
+            {"max_tokens": 512, "max_completion_tokens": None},
+            {"max_tokens": self.FALLBACK_MAX_TOKENS},
+            {"max_completion_tokens": self.FALLBACK_MAX_TOKENS},
+        )
+        for path in self.COMPLETION_PATHS:
+            for fields in cases:
+                with self.subTest(path=path, fields=fields):
+                    request_data = self._request(path, **fields)
+
+                    forwarded = await self._forward(path, request_data)
+
+                    self.assertEqual(forwarded, request_data)
+
+    async def test_zero_limits_do_not_trigger_fallback(self):
+        cases = (
+            {"max_tokens": 0},
+            {"max_completion_tokens": 0},
+            {"max_tokens": 0, "max_completion_tokens": None},
+            {"max_tokens": None, "max_completion_tokens": 0},
+            {"max_tokens": 0, "max_completion_tokens": 1024},
+            {"max_tokens": 512, "max_completion_tokens": 0},
+            {"max_tokens": 0, "max_completion_tokens": 0},
+        )
+        for path in self.COMPLETION_PATHS:
+            for fields in cases:
+                with self.subTest(path=path, fields=fields):
+                    request_data = self._request(path, **fields)
+
+                    forwarded = await self._forward(path, request_data)
+
+                    self.assertEqual(forwarded, request_data)
+
+    async def test_uses_selected_client_fallback(self):
+        for path in self.COMPLETION_PATHS:
+            for fallback in (1, 512, 4096, 8192):
+                with self.subTest(path=path, fallback=fallback):
+                    client = self._make_client(fallback)
+                    request_data = self._request(path)
+
+                    forwarded = await self._forward(path, request_data, client)
+
+                    self.assertEqual(
+                        forwarded,
+                        {**request_data, "max_completion_tokens": fallback},
+                    )
+
+    async def test_embedding_requests_are_forwarded_unchanged(self):
+        path = "/v1/embeddings"
+        cases = (
+            {},
+            {"max_tokens": None},
+            {"max_completion_tokens": None},
+            {"max_tokens": None, "max_completion_tokens": None},
+            {"max_tokens": 512},
+            {"max_completion_tokens": 1024},
+            {"max_tokens": 0},
+            {"max_completion_tokens": 0},
+        )
+        for fields in cases:
+            with self.subTest(fields=fields):
+                request_data = self._request(path, **fields)
+
+                forwarded = await self._forward(path, request_data)
+
+                self.assertEqual(forwarded, request_data)
+
+    async def test_other_endpoints_do_not_receive_completion_fallback(self):
+        for path in ("/tokenize", "/apply-template", "/v1/other"):
+            with self.subTest(path=path):
+                request_data = self._request(path)
+
+                forwarded = await self._forward(path, request_data)
+
+                self.assertEqual(forwarded, request_data)
+                self.assertNotIn("max_completion_tokens", forwarded)
+
+    async def test_preserves_other_completion_fields(self):
+        path = "/v1/chat/completions"
+        request_data = self._request(
+            path,
+            stream=True,
+            temperature=0.7,
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"city": {"type": "string"}},
+                        },
+                    },
+                }
+            ],
+        )
+
+        forwarded = await self._forward(path, request_data)
+
+        self.assertEqual(
+            forwarded,
+            {
+                **request_data,
+                "max_completion_tokens": self.FALLBACK_MAX_TOKENS,
+            },
+        )
+
+    async def test_same_request_can_use_different_client_fallbacks(self):
+        path = "/v1/chat/completions"
+        request_data = self._request(path)
+
+        first_forwarded = await self._forward(
+            path, request_data, self._make_client(512)
+        )
+        second_forwarded = await self._forward(
+            path, request_data, self._make_client(8192)
+        )
+
+        self.assertEqual(first_forwarded["max_completion_tokens"], 512)
+        self.assertEqual(second_forwarded["max_completion_tokens"], 8192)
+        self.assertNotIn("max_completion_tokens", request_data)
 
 
 if __name__ == "__main__":
