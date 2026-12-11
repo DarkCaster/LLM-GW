@@ -54,7 +54,7 @@ class LlamaCppEngineClient(EngineClient):
 
         def estimated_total(token_count: int, max_tokens: int) -> int:
             total_tokens = token_count + max_tokens + image_tokens
-            self.logger.debug(
+            self.logger.info(
                 f"Token estimation: prompt={token_count}, max_tokens={max_tokens}, "
                 f"image_count={image_count}, image_tokens={image_tokens}, "
                 f"total={total_tokens}"

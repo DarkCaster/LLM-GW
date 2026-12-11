@@ -52,7 +52,7 @@ class LlamaStandaloneTokenizer(StandaloneTokenizer):
                 + extra_tokens
                 + image_tokens
             )
-            self.logger.debug(
+            self.logger.info(
                 f"Token estimation: prompt={token_count}, max_tokens={max_tokens}, "
                 f"message_count={message_count}, "
                 f"extra_per_message={self._add_tokens_per_message}, "

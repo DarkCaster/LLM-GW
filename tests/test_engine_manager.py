@@ -465,7 +465,7 @@ class TestEngineManagerFallbackMaxTokens(unittest.IsolatedAsyncioTestCase):
 
     def _assert_image_estimation_log(self, image_count, image_tokens):
         messages = []
-        for call in self.log.debug.call_args_list:
+        for call in self.log.info.call_args_list:
             message = str(call.args[0])
             if len(call.args) > 1:
                 message = message % call.args[1:]
